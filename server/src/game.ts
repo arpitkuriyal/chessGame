@@ -5,6 +5,7 @@ import { Player } from "./player";
 export type MoveInput = {
   from: Square;
   to: Square;
+  promotion?: "q" | "r" | "b" | "n";
 };
 
 export class Game {
@@ -30,6 +31,10 @@ export class Game {
   }
 
   makeMove(player: Player, move: MoveInput): boolean {
+    if (this.board.isGameOver()) {
+      player.sendMessage({ type: "error", message: "Game is already over" });
+      return false;
+    }
     if (player !== this.currentTurn) {
       player.sendMessage({
         type: "not-your-turn",
@@ -38,7 +43,13 @@ export class Game {
       return false;
     }
 
-    const result = this.board.move(move);
+    let result;
+    try {
+      result = this.board.move(move);
+    } catch {
+      player.sendMessage({ type: "error", message: "Invalid move" });
+      return false;
+    }
 
     if (!result) {
       player.sendMessage({

@@ -1,4 +1,4 @@
-import { Game } from "./game";
+import { Game, MoveInput } from "./game";
 import { Player } from "./player";
 import { GameHistoryStore } from "./gameHistoryStore";
 import { WebSocket } from "ws";
@@ -7,6 +7,7 @@ const RECONNECT_GRACE_MS = 30_000;
 
 export class GameManager {
   private waitingPlayers: Player[] = [];
+  private connectedPlayers = new Map<string, Player>();
   private disconnectTimers = new Map<Player, ReturnType<typeof setTimeout>>();
   public activeGames = new Map<string, Game>();
 
@@ -17,15 +18,20 @@ export class GameManager {
     const game = [...this.activeGames.values()].find(
       (activeGame) => activeGame.player1.id === playerId || activeGame.player2.id === playerId
     );
-    const existingPlayer = waitingPlayer ?? (game?.player1.id === playerId ? game.player1 : game?.player2.id === playerId ? game.player2 : undefined);
+    const existingPlayer = this.connectedPlayers.get(playerId) ?? waitingPlayer ?? (game?.player1.id === playerId ? game.player1 : game?.player2.id === playerId ? game.player2 : undefined);
 
-    if (!existingPlayer) return new Player(ws, playerId);
+    if (!existingPlayer) {
+      const player = new Player(ws, playerId);
+      this.connectedPlayers.set(playerId, player);
+      return player;
+    }
     if (existingPlayer.ws.readyState === WebSocket.OPEN) return null;
 
     const timer = this.disconnectTimers.get(existingPlayer);
     if (timer) clearTimeout(timer);
     this.disconnectTimers.delete(existingPlayer);
     existingPlayer.reconnect(ws);
+    this.connectedPlayers.set(playerId, existingPlayer);
 
     return existingPlayer;
   }
@@ -57,7 +63,12 @@ export class GameManager {
       return;
     }
 
-    const opponent = this.waitingPlayers.shift();
+    const opponentIndex = this.waitingPlayers.findIndex(
+      (waiting) => waiting.ws.readyState === WebSocket.OPEN
+    );
+    const opponent = opponentIndex >= 0
+      ? this.waitingPlayers.splice(opponentIndex, 1)[0]
+      : undefined;
 
     if (opponent) {
       this.startGame(opponent, player);
@@ -93,8 +104,12 @@ export class GameManager {
     });
   }
 
-  async handleMove(player: Player, move?: { from: string; to: string }) {
-    if (!move?.from || !move?.to) {
+  async handleMove(player: Player, move?: { from: string; to: string; promotion?: string }) {
+    if (
+      typeof move?.from !== "string" || !/^[a-h][1-8]$/.test(move.from) ||
+      typeof move?.to !== "string" || !/^[a-h][1-8]$/.test(move.to) ||
+      (move.promotion !== undefined && !["q", "r", "b", "n"].includes(move.promotion))
+    ) {
       player.sendMessage({
         type: "error",
         message: "Invalid move structure",
@@ -125,18 +140,18 @@ export class GameManager {
       return;
     }
 
-    const moved = game.makeMove(player, move as any);
+    const moved = game.makeMove(player, move as MoveInput);
     if (moved && game.board.isGameOver()) {
-      try {
-        await this.history.saveCompletedGame(game);
-      } catch (error) {
-        console.error("Failed to save completed game", error);
-      }
       this.activeGames.delete(game.id);
       this.clearDisconnectTimer(game.player1);
       this.clearDisconnectTimer(game.player2);
       game.player1.gameId = null;
       game.player2.gameId = null;
+      try {
+        await this.history.saveCompletedGame(game);
+      } catch (error) {
+        console.error("Failed to save completed game", error);
+      }
     }
   }
 
@@ -162,6 +177,9 @@ export class GameManager {
 
   disconnected(player: Player, socket: WebSocket) {
     if (player.ws !== socket) return;
+    if (this.connectedPlayers.get(player.id) === player) {
+      this.connectedPlayers.delete(player.id);
+    }
     const isWaiting = this.waitingPlayers.includes(player);
     const game = player.gameId ? this.activeGames.get(player.gameId) : undefined;
     if (!isWaiting && !game) return;

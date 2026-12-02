@@ -19,11 +19,14 @@ wss.on("connection", (ws) => {
       type?: string;
       token?: string;
       intent?: "game" | "history";
-      move?: { from: string; to: string };
+      move?: { from: string; to: string; promotion?: string };
       gameId?: string;
     };
     try {
       message = JSON.parse(data.toString());
+      if (!message || typeof message !== "object" || Array.isArray(message)) {
+        throw new Error("Expected a message object");
+      }
     } catch {
       ws.send(
         JSON.stringify({
