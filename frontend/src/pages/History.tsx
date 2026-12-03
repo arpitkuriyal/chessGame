@@ -33,7 +33,7 @@ type SavedGame = SavedGameSummary & {
 export default function History() {
   const navigate = useNavigate();
   const { isLoaded, isSignedIn, userId, getToken } = useAuth();
-  const socket = useSocket("ws://localhost:8080", getToken, "history");
+  const socket = useSocket(import.meta.env.VITE_WS_URL || "ws://localhost:8080", getToken, "history");
   const [authenticatedSocket, setAuthenticatedSocket] = useState<WebSocket | null>(null);
   const isAuthenticated = authenticatedSocket === socket && socket?.readyState === WebSocket.OPEN;
   const [games, setGames] = useState<SavedGameSummary[]>([]);

@@ -8,10 +8,11 @@ import { useAuth } from "@clerk/clerk-react";
 export default function Game() {
   const navigate = useNavigate();
   const { isLoaded, isSignedIn, getToken } = useAuth();
-  const socket = useSocket("ws://localhost:8080", getToken, "game");
+  const socket = useSocket(import.meta.env.VITE_WS_URL || "ws://localhost:8080", getToken, "game");
 
-  const [chess, setChess] = useState(() => new Chess());
-  const [board, setBoard] = useState(chess.board());
+  const [board, setBoard] = useState(() => new Chess().board());
+  const [status, setStatus] = useState("Connecting…");
+  const [queued, setQueued] = useState(false);
 
   const [currentTurn, setCurrentTurn] = useState<"w" | "b">("w");
   const [playerColor, setPlayerColor] = useState<"w" | "b" | null>(null);
@@ -34,83 +35,82 @@ export default function Game() {
       switch (message.type) {
         case "authenticated":
           setAuthenticatedSocket(socket);
+          setStatus("Ready to play.");
+          setQueued(false);
+          setGameStarted(false);
+          setPlayerColor(null);
           break;
 
         case "move": {
-          const newChess = new Chess(chess.fen());
-          const moveResult = newChess.move(message.payload);
-
-          if (!moveResult) return;
-
-          setChess(newChess);
+          const newChess = new Chess(message.fen);
           setBoard(newChess.board());
-          setCurrentTurn(moveResult.color === "w" ? "b" : "w");
+          setCurrentTurn(newChess.turn());
           break;
         }
 
         case "game_started": {
           const newChess = new Chess();
 
-          setChess(newChess);
           setBoard(newChess.board());
 
           setPlayerColor(message.color);
           setCurrentTurn("w");
 
-          if (message.color === "b") {
-            setRotateBoard(true);
-          }
+          setRotateBoard(message.color === "b");
+          setQueued(false);
 
           setGameStarted(true);
 
-          alert(
-            `Game started. You are ${
-              message.color === "w" ? "White" : "Black"
-            }`
-          );
+          setStatus(`Game started. You are ${message.color === "w" ? "White" : "Black"}.`);
           break;
         }
 
         case "game-resumed": {
           const resumedChess = new Chess(message.fen);
-          setChess(resumedChess);
           setBoard(resumedChess.board());
           setPlayerColor(message.color);
           setCurrentTurn(resumedChess.turn());
           setRotateBoard(message.color === "b");
           setGameStarted(true);
+          setQueued(false);
+          setStatus("Game resumed.");
           break;
         }
 
         case "game-over":
-          alert(`Game Over: ${message.message}`);
-          navigate("/");
+          setStatus(`Game over: ${message.message}.`);
+          setGameStarted(false);
+          setPlayerColor(null);
           break;
 
         case "opponent-disconnected":
-          alert("Your opponent disconnected and did not reconnect in time.");
+          setStatus("Your opponent did not reconnect in time. You can play again.");
+          setPlayerColor(null);
           setGameStarted(false);
           setBoard(new Chess().board());
           break;
 
         case "waiting":
-          alert("Waiting for opponent...");
+          setQueued(true);
+          setStatus("Waiting for an opponent…");
           break;
 
+        case "not-your-turn":
         case "error":
-          alert(message.message);
+          setStatus(message.message);
           break;
       }
     };
-  }, [socket, chess, navigate]);
+    return () => { socket.onmessage = null; };
+  }, [socket]);
 
   const handlePlay = () => {
     if (socket?.readyState !== WebSocket.OPEN) {
-      alert("Socket not ready");
+      setStatus("Connecting to the game server…");
       return;
     }
     if (!isAuthenticated) {
-      alert("Authenticating your account…");
+      setStatus("Authenticating your account…");
       return;
     }
 
@@ -126,11 +126,13 @@ export default function Game() {
       <Chessboard
         board={board}
         socket={socket}
-        currentTurn={isAuthenticated && playerColor === currentTurn}
+        currentTurn={gameStarted && isAuthenticated && playerColor === currentTurn}
         rotateBoard={rotateBoard}
       />
 
-      {gameStarted && !isAuthenticated && (
+      <p role="status" className="mt-4 text-zinc-600" aria-live="polite">{status}</p>
+
+      {(gameStarted || queued) && !isAuthenticated && (
         <p role="status" className="mt-4 text-zinc-600" aria-live="polite">
           Reconnecting to your game…
         </p>
@@ -139,10 +141,10 @@ export default function Game() {
       {!gameStarted && (
         <button
           onClick={handlePlay}
-          disabled={!isAuthenticated}
+          disabled={!isAuthenticated || queued}
           className="mt-6 bg-green-500 px-6 py-3 rounded-lg"
         >
-          {isAuthenticated ? "Play" : "Connecting…"}
+          {!isAuthenticated ? "Connecting…" : queued ? "Waiting for opponent…" : "Play"}
         </button>
       )}
     </div>
